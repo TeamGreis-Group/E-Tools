@@ -13,9 +13,11 @@ on Windows, what is labelled as unsupported, and how the binary is produced.
   the release bundle: unzip, run `e_tools.exe`.
 - Local builds require the Visual Studio "Desktop development with C++"
   workload (the Flutter Windows toolchain is MSVC-based). CI runners
-  (`windows-latest`) provide it, so the official build runs in GitHub Actions:
-  see `.github/workflows/build-windows.yml` (on tags `v*` or manual dispatch;
-  artifact `e-tools-windows-x64`, attached to releases).
+  (`windows-latest`) provide it. GitHub Actions runs the Windows analyze,
+  tests and release build on pushes to `main`, pull requests to `main`, `v*`
+  tags and manual dispatch. The `e-tools-windows-x64` artifact is uploaded for
+  each run and attached to tagged releases. See
+  `.github/workflows/build-windows.yml`.
 
 ## Capability matrix (verified against the resolved plugin stack)
 
@@ -58,7 +60,9 @@ C++", ~10 GB disk for runner + Gradle-free CMake artifacts.
 ## Building in CI
 
 `.github/workflows/build-windows.yml` runs `analyze → test → build windows
---release`, zips `build/windows/x64/runner/Release/*` to
-`e-tools-windows-x64.zip`, uploads it as a workflow artifact and attaches it to
-tagged releases (`v*`). No Android SDK or Java setup is needed for the Windows
-workflow.
+--release` on `main` pushes, pull requests to `main`, `v*` tags and manual
+dispatch. It zips `build/windows/x64/runner/Release/*` to
+`e-tools-windows-x64.zip` and uploads it as a workflow artifact. For tags only,
+a separate release job with write permission attaches the ZIP to the GitHub
+release; the build job itself has read-only repository permissions. No Android
+SDK or Java setup is needed for the Windows workflow.
