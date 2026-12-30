@@ -1,6 +1,10 @@
 /// Subnet planning: split a network into equal or VLSM subnets (module 13).
 library;
 
+import 'network_calculator.dart' show formatIpv4, parseIpv4;
+
+const int _maxPlannedSubnets = 4096;
+
 class PlannedSubnet {
   const PlannedSubnet({
     required this.network,
@@ -16,88 +20,117 @@ class PlannedSubnet {
   String toString() => '$network/$prefix';
 }
 
-int _toInt(String ipv4) {
-  final parts = ipv4.split('.');
-  var value = 0;
-  for (final part in parts) {
-    value = (value << 8) | (int.parse(part) & 0xFF);
-  }
-  return value & 0xFFFFFFFF;
-}
+int? _parseBase(String base, int prefix) {
+  if (prefix < 0 || prefix > 32) return null;
 
-String _toIp(int value) {
-  return '${(value >> 24) & 0xFF}.${(value >> 16) & 0xFF}.'
-      '${(value >> 8) & 0xFF}.${value & 0xFF}';
-}
+  final parts = base.trim().split('/');
+  if (parts.length > 2) return null;
+  final address = parseIpv4(parts.first);
+  if (!address.isValid) return null;
 
-/// Splits `base/prefix` into `count` equal subnets. Returns null when the
-/// base block is too small or the input is invalid.
-List<PlannedSubnet>? splitIntoEqualSubnets(String base, int prefix, int count) {
-  final ipPart = base.split('/').first;
-  final basePrefix =
-      int.tryParse(base.contains('/') ? base.split('/')[1] : '$prefix');
-  if (basePrefix == null || basePrefix < 0 || basePrefix > 32 || count < 1) {
+  final parsedPrefix = parts.length == 2 ? int.tryParse(parts[1]) : prefix;
+  if (parsedPrefix == null ||
+      parsedPrefix < 0 ||
+      parsedPrefix > 32 ||
+      parsedPrefix != prefix) {
     return null;
   }
-  final extraBits = _log2Ceil(count);
-  final newPrefix = basePrefix + extraBits;
+
+  final mask = _maskForPrefix(prefix);
+  return address.address! & mask;
+}
+
+int _maskForPrefix(int prefix) =>
+    prefix == 0 ? 0 : (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF;
+
+int _usableHosts(int prefix) {
+  if (prefix == 32) return 1;
+  if (prefix == 31) return 2;
+  return (1 << (32 - prefix)) - 2;
+}
+
+/// Splits a base IPv4 network into [count] equal CIDR subnets.
+///
+/// The count must be a power of two, the optional CIDR in [base] must match
+/// [prefix], and at most 4096 subnets are generated to avoid blocking the UI.
+/// Returns null for invalid or impossible input.
+List<PlannedSubnet>? splitIntoEqualSubnets(
+  String base,
+  int prefix,
+  int count,
+) {
+  final network = _parseBase(base, prefix);
+  if (network == null ||
+      count < 1 ||
+      count > _maxPlannedSubnets ||
+      (count & (count - 1)) != 0) {
+    return null;
+  }
+
+  var extraBits = 0;
+  for (var remaining = count; remaining > 1; remaining >>= 1) {
+    extraBits++;
+  }
+  final newPrefix = prefix + extraBits;
   if (newPrefix > 32) return null;
 
   final step = 1 << (32 - newPrefix);
-  final network = _toInt(ipPart) & (0xFFFFFFFF << (32 - basePrefix));
-  final usable =
-      newPrefix >= 31 ? (newPrefix == 32 ? 1 : 2) : (1 << (32 - newPrefix)) - 2;
-
-  return List.generate(1 << extraBits, (index) {
+  final usable = _usableHosts(newPrefix);
+  return List.generate(count, (index) {
     return PlannedSubnet(
-      network: _toIp(network + index * step),
+      network: formatIpv4(network + index * step),
       prefix: newPrefix,
       usableHosts: usable,
     );
   });
 }
 
-/// VLSM: allocates subnets for a list of required host counts (largest
-/// first), each just big enough.
+/// VLSM: allocates subnets for required host counts (largest first).
+///
+/// Returns null if any request is invalid or cannot fit inside the base
+/// network. At most 4096 subnets are accepted to keep planning responsive.
 List<PlannedSubnet>? allocateVlsm(
-    String base, int prefix, List<int> hostCounts) {
-  final sorted = [...hostCounts]..sort((a, b) => b.compareTo(a));
-  final basePrefix = prefix;
-  var current =
-      _toInt(base.split('/').first) & (0xFFFFFFFF << (32 - basePrefix));
-  final result = <PlannedSubnet>[];
-  for (final hosts in sorted) {
-    if (hosts <= 0) return null;
-    var neededPrefix = 32;
-    while (neededPrefix > 0) {
-      final capacity = neededPrefix >= 31
-          ? (neededPrefix == 32 ? 1 : 2)
-          : (1 << (32 - neededPrefix)) - 2;
-      if (capacity >= hosts) break;
-      neededPrefix--;
-    }
-    if (neededPrefix < basePrefix) continue; // skip unusable requests
-    final step = 1 << (32 - neededPrefix);
-    result.add(PlannedSubnet(
-      network: _toIp(current),
-      prefix: neededPrefix,
-      usableHosts: neededPrefix >= 31
-          ? (neededPrefix == 32 ? 1 : 2)
-          : (1 << (32 - neededPrefix)) - 2,
-    ));
-    current += step;
+  String base,
+  int prefix,
+  List<int> hostCounts,
+) {
+  final network = _parseBase(base, prefix);
+  if (network == null ||
+      hostCounts.isEmpty ||
+      hostCounts.length > _maxPlannedSubnets ||
+      hostCounts.any((hosts) => hosts <= 0)) {
+    return null;
   }
+
+  final sorted = [...hostCounts]..sort((a, b) => b.compareTo(a));
+  final networkEnd = network | (~_maskForPrefix(prefix) & 0xFFFFFFFF);
+  var current = network;
+  final result = <PlannedSubnet>[];
+
+  for (final hosts in sorted) {
+    final subnetPrefix = _prefixForHosts(hosts);
+    if (subnetPrefix == null || subnetPrefix < prefix) return null;
+
+    final size = 1 << (32 - subnetPrefix);
+    final subnetEnd = current + size - 1;
+    if (subnetEnd > networkEnd) return null;
+
+    result.add(PlannedSubnet(
+      network: formatIpv4(current),
+      prefix: subnetPrefix,
+      usableHosts: _usableHosts(subnetPrefix),
+    ));
+    current += size;
+  }
+
   return result;
 }
 
-int _log2Ceil(int value) {
-  var bits = 0;
-  var v = value - 1;
-  while (v > 0) {
-    v >>= 1;
-    bits++;
+int? _prefixForHosts(int hosts) {
+  for (var prefix = 32; prefix >= 0; prefix--) {
+    if (_usableHosts(prefix) >= hosts) return prefix;
   }
-  return bits;
+  return null;
 }
 
 /// Basic IPv6 validation (groups of 1–4 hex digits, "::" at most once).

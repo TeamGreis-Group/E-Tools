@@ -460,6 +460,10 @@ G1 X3 Y3
     test('rejects impossible splits', () {
       expect(splitIntoEqualSubnets('10.0.0.0', 24, 0), isNull);
       expect(splitIntoEqualSubnets('10.0.0.0', 30, 16), isNull);
+      expect(splitIntoEqualSubnets('10.0.0.0', 24, 3), isNull);
+      expect(splitIntoEqualSubnets('999.0.0.0', 24, 2), isNull);
+      expect(splitIntoEqualSubnets('10.0.0.0/23', 24, 2), isNull);
+      expect(splitIntoEqualSubnets('10.0.0.0', 24, 8192), isNull);
     });
 
     test('vlsm allocates largest first', () {
@@ -468,6 +472,20 @@ G1 X3 Y3
       expect(subnets.first.usableHosts, greaterThanOrEqualTo(100));
       expect(subnets.first.prefix, 25);
       expect(subnets.last.prefix, 31);
+
+      final exactFit = allocateVlsm('10.0.0.0', 24, [100, 100])!;
+      expect(exactFit.map((subnet) => subnet.network), [
+        '10.0.0.0',
+        '10.0.0.128',
+      ]);
+    });
+
+    test('rejects invalid bases and requests that do not fit', () {
+      expect(allocateVlsm('10.0.0.999', 24, [10]), isNull);
+      expect(allocateVlsm('10.0.0.0', 33, [10]), isNull);
+      expect(allocateVlsm('10.0.0.0/23', 24, [10]), isNull);
+      expect(allocateVlsm('10.0.0.0', 24, [100, 100, 100]), isNull);
+      expect(allocateVlsm('10.0.0.0', 24, [300]), isNull);
     });
 
     test('ipv6 validation', () {

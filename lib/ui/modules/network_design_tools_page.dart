@@ -46,7 +46,8 @@ class _NetworkDesignToolsPageState
     if (!mounted) return;
     setState(() {
       _splitOutput = subnets == null
-          ? 'Invalid input — check base/prefix/count (base block too small?)'
+          ? 'Invalid input — use a matching IPv4 prefix and a power-of-two '
+              'count from 1 to 4096 that fits the base block.'
           : subnets.map((s) => s.toString()).join('\n');
     });
   }
@@ -62,7 +63,8 @@ class _NetworkDesignToolsPageState
     if (!mounted) return;
     setState(() {
       _vlsmOutput = subnets == null
-          ? 'Invalid input'
+          ? 'Invalid input — check the IPv4 base, prefix, and that all positive '
+              'host requests fit inside the base block.'
           : subnets
               .map((s) => '${s.network}/${s.prefix}  (${s.usableHosts} hosts)')
               .join('\n');
